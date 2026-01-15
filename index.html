@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>💳 信用卡優惠快搜 (Google Sheet 連線版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap');
+        body { font-family: 'Noto Sans TC', sans-serif; }
+        .card-enter { animation: slideUp 0.3s ease-out; }
+        @keyframes slideUp {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        input[type=number]::-webkit-inner-spin-button, 
+        input[type=number]::-webkit-outer-spin-button { 
+            -webkit-appearance: none; 
+            margin: 0; 
+        }
+        /* 處理長文字換行 */
+        .keyword-text {
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            white-space: pre-wrap; 
+        }
+        .keyword-text.expanded {
+            -webkit-line-clamp: unset;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen pb-10">
+
+    <!-- 頂部導航與搜尋 -->
+    <div class="sticky top-0 z-50 bg-white shadow-md pb-4 pt-4 px-4">
+        <div class="max-w-md mx-auto">
+            <div class="flex justify-between items-center mb-4">
+                <h1 class="text-xl font-bold text-gray-800"><i class="fas fa-wallet text-blue-600 mr-2"></i>刷哪張卡划算?</h1>
+                <button onclick="openSettings()" class="text-xs text-gray-400 hover:text-gray-600 transition flex items-center">
+                    <i class="fas fa-database mr-1"></i>資料來源
+                </button>
+            </div>
+            
+            <div class="relative">
+                <input type="text" id="searchInput" 
+                    class="w-full pl-10 pr-4 py-3 rounded-xl border-2 border-blue-100 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 transition text-lg shadow-sm"
+                    placeholder="輸入商家 (例如: 華航, Uber)..."
+                    onkeyup="handleSearch()">
+                <i class="fas fa-search absolute left-4 top-4 text-gray-400"></i>
+                <button onclick="clearSearch()" id="clearBtn" class="hidden absolute right-3 top-3 text-gray-400 hover:text-gray-600 bg-gray-100 rounded-full w-8 h-8 flex items-center justify-center">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 主要內容區 -->
+    <div class="max-w-md mx-auto px-4 mt-6">
+        
+        <!-- 載入狀態 -->
+        <div id="loadingState" class="text-center py-10 hidden">
+            <i class="fas fa-circle-notch fa-spin text-3xl text-blue-500 mb-3"></i>
+            <p class="text-gray-500">正在連線至 Google 表格...</p>
+        </div>
+
+        <!-- 錯誤訊息 -->
+        <div id="errorState" class="hidden bg-red-50 border-l-4 border-red-500 p-4 mb-4 rounded-r shadow-sm">
+            <div class="flex">
+                <div class="flex-shrink-0">
+                    <i class="fas fa-exclamation-circle text-red-500"></i>
+                </div>
+                <div class="ml-3">
+                    <p class="text-sm text-red-700 font-bold" id="errorMsg">無法讀取資料</p>
+                    <p class="text-xs text-red-600 mt-1">請確認網路連線正常。</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Debug 訊息 (預設隱藏，方便除錯用) -->
+        <div id="debugInfo" class="hidden bg-gray-200 p-2 text-xs text-gray-600 mb-4 rounded overflow-auto max-h-40 font-mono"></div>
+
+        <!-- 卡片列表 -->
+        <div id="cardList" class="space-y-4"></div>
+
+        <!-- 空狀態提示 -->
+        <div id="emptyState" class="text-center py-12 text-gray-400">
+            <i class="fas fa-credit-card text-5xl mb-4 text-gray-300"></i>
+            <p>資料載入完成<br>請輸入關鍵字查詢</p>
+        </div>
+    </div>
+
+    <!-- 設定 Modal -->
+    <div id="settingsModal" class="fixed inset-0 bg-black bg-opacity-50 z-[60] hidden flex items-center justify-center px-4">
+        <div class="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl transform transition-all scale-100">
+            <h2 class="text-lg font-bold mb-4 text-gray-800">資料來源設定</h2>
+            
+            <div class="mb-4">
+                <p class="text-sm text-gray-600 mb-2 font-bold">目前使用的 Google Sheet 連結</p>
+                <input type="text" id="csvUrlInput" class="w-full p-3 border rounded-lg mb-2 text-sm bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none text-gray-500" readonly>
+                <p class="text-xs text-green-600"><i class="fas fa-check-circle mr-1"></i>已鎖定為指定表格</p>
+            </div>
+            
+            <div class="flex justify-end space-x-2 mt-4">
+                <button onclick="closeSettings()" class="px-4 py-2 bg-gray-100 text-gray-700 font-bold rounded-lg hover:bg-gray-200">關閉</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 上限計算機 Modal -->
+    <div id="calcModal" class="fixed inset-0 bg-black bg-opacity-50 z-[60] hidden flex items-end sm:items-center justify-center sm:px-4">
+        <div class="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-sm p-6 shadow-2xl animate-slideUp">
+            <div class="flex justify-between items-start mb-4">
+                <div>
+                    <h2 class="text-xl font-bold text-gray-800" id="calcCardName">卡片名稱</h2>
+                    <p class="text-sm text-gray-500 mt-1">
+                        計算基準: 
+                        <span class="inline-flex items-center bg-blue-50 px-2 py-1 rounded text-blue-700 font-bold">
+                            <input type="number" id="calcRateInput" class="w-12 bg-transparent text-center border-b border-blue-300 focus:outline-none" oninput="calculateLimit()">%
+                        </span>
+                    </p>
+                </div>
+                <button onclick="closeCalc()" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
+            </div>
+
+            <div class="bg-yellow-50 p-4 rounded-xl mb-6 border border-yellow-100">
+                <label class="block text-xs font-bold text-yellow-800 mb-2">上限是多少點/元？</label>
+                <div class="relative">
+                    <input type="number" id="limitInput" class="w-full pl-3 pr-10 py-3 rounded-lg border border-yellow-300 focus:ring-2 focus:ring-yellow-500 outline-none text-xl font-bold text-gray-800" placeholder="例如: 300" oninput="calculateLimit()">
+                    <span class="absolute right-4 top-3 text-gray-400">點/元</span>
+                </div>
+                <p id="autoFillHint" class="text-xs text-yellow-600 mt-2 hidden"><i class="fas fa-magic mr-1"></i>已自動帶入備註中的上限</p>
+            </div>
+
+            <div class="text-center">
+                <p class="text-gray-500 text-sm mb-1">您最多可以刷</p>
+                <p class="text-4xl font-black text-gray-800" id="calcResult">0</p>
+                <p class="text-xs text-gray-400 mt-2">超過此金額後，將無此回饋</p>
+            </div>
+
+            <button onclick="closeCalc()" class="w-full mt-6 py-3 bg-gray-100 text-gray-700 font-bold rounded-xl hover:bg-gray-200">知道了</button>
+        </div>
+    </div>
+
+    <script>
+        // ★★★ 核心設定：直接鎖定您的 Google Sheet 網址 ★★★
+        const TARGET_SHEET_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vR1eqtcuQ0VyBEm0_NeOzyl1s1eM7MjCTYPP07-9J-RkFW5-g6X5dB9BahrDworhb3PEWkXXE_Gylm4/pub?output=csv";
+
+        let cardsData = [];
+
+        window.onload = function() {
+            // 強制使用指定的 URL，不讀取舊的 localStorage
+            fetchData(TARGET_SHEET_URL);
+            document.getElementById('searchInput').focus();
+        };
+
+        function openSettings() {
+            document.getElementById('csvUrlInput').value = TARGET_SHEET_URL;
+            document.getElementById('settingsModal').classList.remove('hidden');
+        }
+
+        function closeSettings() {
+            document.getElementById('settingsModal').classList.add('hidden');
+        }
+
+        function clearSearch() {
+            document.getElementById('searchInput').value = '';
+            handleSearch();
+            document.getElementById('searchInput').focus();
+        }
+
+        async function fetchData(url) {
+            document.getElementById('loadingState').classList.remove('hidden');
+            document.getElementById('cardList').innerHTML = '';
+            document.getElementById('errorState').classList.add('hidden');
+            document.getElementById('emptyState').classList.add('hidden');
+
+            try {
+                // 加上時間戳記避免快取，確保每次都讀到最新的 Google Sheet 資料
+                const timestamp = new Date().getTime();
+                const fetchUrl = `${url}&t=${timestamp}`;
+                
+                const response = await fetch(fetchUrl);
+                if (!response.ok) throw new Error("Network error");
+                const text = await response.text();
+                parseCSV(text);
+            } catch (error) {
+                console.error(error);
+                document.getElementById('errorState').classList.remove('hidden');
+                document.getElementById('errorMsg').innerText = "無法連線至 Google Sheet，請檢查網路狀態";
+            } finally {
+                document.getElementById('loadingState').classList.add('hidden');
+            }
+        }
+
+        function parseRate(valStr) {
+            if (!valStr) return 0;
+            const str = valStr.toString().trim();
+            const match = str.match(/[0-9.]+/);
+            if (!match) return 0;
+            let num = parseFloat(match[0]);
+            if (str.includes('%')) {
+                return num;
+            } else {
+                if (num < 1 && num > 0) return num * 100;
+                return num;
+            }
+        }
+
+        // CSV 解析引擎
+        function parseCSVText(text) {
+            text = text.replace(/^\ufeff/, ''); // 去除 BOM
+            const rows = [];
+            let currentRow = [];
+            let currentVal = '';
+            let inQuotes = false;
+            
+            for (let i = 0; i < text.length; i++) {
+                const char = text[i];
+                const nextChar = text[i+1];
+
+                if (inQuotes) {
+                    if (char === '"') {
+                        if (nextChar === '"') {
+                            currentVal += '"';
+                            i++; 
+                        } else {
+                            inQuotes = false;
+                        }
+                    } else {
+                        currentVal += char;
+                    }
+                } else {
+                    if (char === '"') {
+                        inQuotes = true;
+                    } else if (char === ',') {
+                        currentRow.push(currentVal.trim());
+                        currentVal = '';
+                    } else if (char === '\n' || char === '\r') {
+                        if (char === '\r' && nextChar === '\n') i++; 
+                        
+                        currentRow.push(currentVal.trim());
+                        if (currentRow.length > 1 || (currentRow.length === 1 && currentRow[0] !== '')) {
+                            rows.push(currentRow);
+                        }
+                        currentRow = [];
+                        currentVal = '';
+                    } else {
+                        currentVal += char;
+                    }
+                }
+            }
+            if (currentVal || currentRow.length > 0) {
+                currentRow.push(currentVal.trim());
+                if (currentRow.length > 0) rows.push(currentRow);
+            }
+            return rows;
+        }
+
+        function parseCSV(text) {
+            const rows = parseCSVText(text);
+            
+            if (rows.length === 0) {
+                document.getElementById('errorState').classList.remove('hidden');
+                document.getElementById('errorMsg').innerText = "表格是空的";
+                return;
+            }
+
+            // 處理標題 (第一行)
+            const headers = rows[0].map(h => h.replace(/^"|"$/g, '').trim());
+
+            // 智慧對應欄位
+            let idxName = headers.findIndex(h => h.includes('名稱') || h.includes('Name'));
+            let idxKeywords = headers.findIndex(h => h.includes('通路') || h.includes('關鍵字'));
+            let idxBase = headers.findIndex(h => h.includes('一般'));
+            let idxBonus = headers.findIndex(h => h.includes('加碼'));
+            let idxNote = headers.findIndex(h => h.includes('備註'));
+            let idxDate = headers.findIndex(h => h.includes('日期') || h.includes('效期'));
+
+            // 容錯預設值
+            if (idxName === -1) idxName = 0;
+            if (idxKeywords === -1) idxKeywords = 1;
+            if (idxBase === -1) idxBase = 2;
+            if (idxBonus === -1) idxBonus = 3;
+            if (idxNote === -1) idxNote = 4;
+            if (idxDate === -1) idxDate = 5;
+
+            cardsData = [];
+
+            // 從第二行開始 (i=1)
+            for (let i = 1; i < rows.length; i++) {
+                const row = rows[i];
+                if (row.length < 2) continue;
+
+                cardsData.push({
+                    name: row[idxName] || '未命名卡片',
+                    keywords: (row[idxKeywords] || '').toLowerCase(),
+                    displayKeywords: (row[idxKeywords] || ''), 
+                    baseRate: parseRate(row[idxBase]),
+                    bonusRate: parseRate(row[idxBonus]),
+                    note: row[idxNote] || '',
+                    date: row[idxDate] || ''
+                });
+            }
+            
+            // 預設顯示空狀態，等搜尋
+            document.getElementById('emptyState').classList.remove('hidden');
+            
+            // 開發除錯用：可以在 console 看到抓到了幾筆
+            console.log(`成功載入 ${cardsData.length} 筆資料`);
+        }
+
+        function handleSearch() {
+            const query = document.getElementById('searchInput').value.toLowerCase().trim();
+            const clearBtn = document.getElementById('clearBtn');
+            const emptyState = document.getElementById('emptyState');
+            const cardList = document.getElementById('cardList');
+            
+            if (query.length > 0) {
+                clearBtn.classList.remove('hidden');
+                emptyState.classList.add('hidden');
+            } else {
+                clearBtn.classList.add('hidden');
+                // 如果想要在清空時隱藏列表，取消下面這行的註解
+                // cardList.innerHTML = ''; return;
+            }
+
+            const filtered = cardsData.filter(card => {
+                const matchKeywords = card.keywords.includes(query);
+                const matchName = card.name.toLowerCase().includes(query);
+                const matchNote = card.note.toLowerCase().includes(query);
+                return matchKeywords || matchName || matchNote;
+            }).sort((a, b) => {
+                const totalA = a.baseRate + a.bonusRate;
+                const totalB = b.baseRate + b.bonusRate;
+                return totalB - totalA;
+            });
+
+            renderCards(filtered);
+        }
+
+        function renderCards(cards) {
+            const container = document.getElementById('cardList');
+            container.innerHTML = '';
+
+            if (cards.length === 0) {
+                container.innerHTML = `
+                    <div class="text-center py-8 text-gray-500 card-enter">
+                        <p>🤔 找不到相關優惠</p>
+                        <p class="text-xs mt-2">試試看輸入其他關鍵字？</p>
+                    </div>`;
+                return;
+            }
+
+            cards.forEach(card => {
+                const totalRate = parseFloat((card.baseRate + card.bonusRate).toFixed(2));
+                const showCalc = card.bonusRate > 0 || (card.note && card.note.includes('限'));
+                
+                let displayKwd = card.displayKeywords;
+                let isLong = displayKwd.length > 100 || displayKwd.includes('\n');
+                
+                const html = `
+                <div class="bg-white rounded-xl p-5 shadow-sm border border-gray-100 hover:shadow-md transition card-enter relative overflow-hidden">
+                    <div class="absolute top-0 right-0 bg-blue-50 text-blue-600 px-3 py-1 rounded-bl-xl text-xs font-bold">
+                        ${card.date ? `效期: ${card.date}` : '長期優惠'}
+                    </div>
+                    
+                    <div class="flex justify-between items-start mb-2 mt-2">
+                        <div>
+                            <h3 class="font-bold text-lg text-gray-800">${card.name}</h3>
+                            <div class="flex items-center mt-1">
+                                <span class="text-3xl font-black text-red-500">${totalRate}<span class="text-lg">%</span></span>
+                                <div class="ml-3 text-xs text-gray-500">
+                                    <div class="flex items-center"><span class="w-12">基本:</span> ${card.baseRate}%</div>
+                                    <div class="flex items-center font-bold text-red-400"><span class="w-12">加碼:</span> +${card.bonusRate}%</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="text-sm text-gray-600 bg-gray-50 p-2 rounded mb-3">
+                        <i class="fas fa-tag text-gray-400 mr-1"></i> 
+                        <span class="keyword-text" onclick="this.classList.toggle('expanded')" title="點擊展開/收合">
+                            ${displayKwd}
+                        </span>
+                        ${isLong ? '<span class="text-xs text-blue-400 cursor-pointer ml-1">(點擊展開)</span>' : ''}
+                    </div>
+
+                    <div class="flex justify-between items-end">
+                        <p class="text-xs text-red-500 font-bold max-w-[60%]">
+                            <i class="fas fa-info-circle mr-1"></i>${card.note || '無特別備註'}
+                        </p>
+                        ${showCalc ? `
+                        <button onclick="openCalc('${card.name}', ${card.bonusRate}, '${card.note}')" class="flex items-center text-xs bg-yellow-100 hover:bg-yellow-200 text-yellow-800 px-3 py-2 rounded-lg font-bold transition">
+                            <i class="fas fa-calculator mr-1"></i> 上限計算
+                        </button>` : ''}
+                    </div>
+                </div>`;
+                container.innerHTML += html;
+            });
+        }
+
+        function openCalc(cardName, bonusRate, note) {
+            document.getElementById('calcCardName').innerText = cardName;
+            const rateInput = document.getElementById('calcRateInput');
+            rateInput.value = bonusRate > 0 ? bonusRate : 0;
+            
+            const limitInput = document.getElementById('limitInput');
+            const autoFillHint = document.getElementById('autoFillHint');
+            
+            const limitMatch = note.match(/上限.*?(\d+(?:,\d+)?)/);
+            if (limitMatch && limitMatch[1]) {
+                const num = limitMatch[1].replace(/,/g, ''); 
+                limitInput.value = num;
+                autoFillHint.classList.remove('hidden');
+                calculateLimit(); 
+            } else {
+                limitInput.value = '';
+                document.getElementById('calcResult').innerText = '0';
+                autoFillHint.classList.add('hidden');
+            }
+            
+            document.getElementById('calcModal').classList.remove('hidden');
+            if (!limitInput.value) {
+                setTimeout(() => limitInput.focus(), 100);
+            }
+        }
+
+        function closeCalc() {
+            document.getElementById('calcModal').classList.add('hidden');
+        }
+
+        function calculateLimit() {
+            const limit = parseFloat(document.getElementById('limitInput').value);
+            const rate = parseFloat(document.getElementById('calcRateInput').value);
+
+            if (!limit || !rate) {
+                document.getElementById('calcResult').innerText = '0';
+                return;
+            }
+
+            const maxSpend = Math.floor(limit / (rate / 100));
+            document.getElementById('calcResult').innerText = '$' + maxSpend.toLocaleString();
+        }
+
+        window.onclick = function(event) {
+            const modal = document.getElementById('calcModal');
+            if (event.target == modal) {
+                closeCalc();
+            }
+        }
+    </script>
+</body>
+</html>
